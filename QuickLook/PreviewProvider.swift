@@ -121,24 +121,26 @@ import WebKit
         let html = """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">
-        <title>\(MarkdownHTML.escape(title))</title><style>\(Self.style)body{font-family:\(Self.proseFontFamily())}</style></head>
+        <title>\(MarkdownHTML.escape(title))</title><style>\(Self.style)\(Self.appStyle())</style></head>
         <body><main>\(body.body)</main></body></html>
         """
         return (html, title)
     }
 
-    /// The prose font chosen in Markify's Settings as a CSS font-family list. The app's preferences are readable
-    /// from the sandbox through the shared-preference exception in QuickLook.entitlements.
-    nonisolated private static func proseFontFamily() -> String {
-        let chosen = UserDefaults(suiteName: "com.stephanepaquet.Markify")?.string(forKey: "proseFont") ?? "New York"
-        switch chosen {
-        case "New York": return #"ui-serif,"New York",Georgia,serif"#
-        case "SF Pro": return "system-ui,-apple-system,sans-serif"
-        default:
-            // A quoted CSS name: no characters that could end the string or the style element.
-            let name = chosen.filter { !"\"\\<>\n\r".contains($0) }
-            return "\"\(name)\",ui-serif,Georgia,serif"
-        }
+    /// Overrides that make the preview read like the editor, whatever font is chosen: the prose font and size from
+    /// Markify's Settings, the editor's heading sizes (36, 22 and 19 at size 18), no synthesized bold or italic
+    /// (the editor shows a family's own faces only), and its tables (SF Pro 14, semibold muted headers at 12.5).
+    /// The app's preferences are readable from the sandbox through the exception in QuickLook.entitlements.
+    nonisolated private static func appStyle() -> String {
+        let defaults = UserDefaults(suiteName: "com.stephanepaquet.Markify")
+        let font = MarkdownPage.fontFamily(defaults?.string(forKey: "proseFont") ?? "New York")
+        let stored = defaults?.double(forKey: "proseSize") ?? 0
+        let size = stored == 0 ? 18 : min(max(stored, 14), 26)
+        return """
+        body{font-family:\(font);font-size:\(size)px;font-synthesis:none}
+        h1,h2,h3,h4,h5,h6{font-weight:bold}h1{font-size:2em}h2{font-size:1.2222em}h3,h4,h5,h6{font-size:1.0556em}
+        table{font:14px/21px system-ui,-apple-system,sans-serif}th{font-size:12.5px;font-weight:600;color:var(--muted)}
+        """
     }
 
     nonisolated private static let style = """

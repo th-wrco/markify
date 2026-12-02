@@ -3228,6 +3228,7 @@ class MarkdownTextView: NSTextView {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         updateImagePreview(at: point)
+        updateLinkCursor(at: point, command: event.modifierFlags.contains(.command))
         let code = codeBlock(withCopyButtonAt: point)?.range.location
         if code != nil { NSCursor.pointingHand.set() }
         if code != hoveredCodeBlock {
@@ -3249,10 +3250,35 @@ class MarkdownTextView: NSTextView {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         closeImagePreview()
+        linkCursorShown = false
         if let hovered = hoveredCodeBlock {
             hoveredCodeBlock = nil
             redrawCodeHeader(hovered)
         }
+    }
+
+    /// Whether the pointing hand is up for a link, so letting go of ⌘ or leaving the link puts the I-beam back.
+    private var linkCursorShown = false
+
+    /// The pointer over a link becomes a hand wherever a click would open it (see mouseDown): in the Rendered lens
+    /// without ⌘, unless the link is being edited; in the Markdown lens with ⌘ held.
+    private func updateLinkCursor(at point: NSPoint, command: Bool) {
+        let overLink: Bool
+        if rendered {
+            overLink = !command && linkSpan(under: point).map { !isEditing($0) } == true
+        } else {
+            overLink = command && link(at: characterIndexForInsertion(at: point)) != nil
+        }
+        if overLink { NSCursor.pointingHand.set() } else if linkCursorShown { NSCursor.iBeam.set() }
+        linkCursorShown = overLink
+    }
+
+    /// Pressing or releasing ⌘ while the pointer rests on a link updates the cursor without waiting for a move.
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window else { return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if visibleRect.contains(point) { updateLinkCursor(at: point, command: event.modifierFlags.contains(.command)) }
     }
 
     /// Hovering an inline image chip previews the image in a popover.
@@ -3401,6 +3427,7 @@ class MarkdownTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         closeImagePreview()
+        linkPress = nil
         let point = convert(event.locationInWindow, from: nil)
         if rendered, let section = model.details.first(where: { !isInClosedDetails($0.summary.location) && detailsRect($0).contains(point) }) {
             toggleDetails(section)
@@ -3418,14 +3445,22 @@ class MarkdownTextView: NSTextView {
             if !revealAnchor(LinkTarget.fragment(link) ?? "") { NSSound.beep() }
             return
         }
-        // ⌘-click follows a link, resolving `/…` against the OKF bundle root.
-        if event.modifierFlags.contains(.command), let link = link(at: characterIndexForInsertion(at: point)) {
-            // A link to a heading in this document moves there.
-            if link.target.hasPrefix("#") {
-                if !revealAnchor(LinkTarget.fragment(link.target) ?? "") { NSSound.beep() }
+        // In the Rendered lens links work as on a web page or a Figma canvas: a click opens one, and ⌘-click or a
+        // double-click edits it instead. A link already being edited takes clicks like any other text.
+        if rendered, !event.modifierFlags.contains(.shift), let span = linkSpan(under: point), !isEditing(span),
+           case .link(let target) = span.kind {
+            if event.modifierFlags.contains(.command) { return super.mouseDown(with: MarkdownTextView.withoutCommand(event)) }
+            if event.clickCount == 1 {
+                // Opened on mouse-up, once the double-click time has passed without a second click (see mouseUp).
+                linkPress = (target, (string as NSString).substring(with: span.content), point, false)
                 return
             }
-            return Knowledge.follow(link.target, title: link.text, from: documentURL, bundleRoot: bundleRoot, baseDirectory: baseDirectory)
+            cancelPendingLink()
+            return super.mouseDown(with: event)
+        }
+        // In the Markdown lens, ⌘-click follows a link, resolving `/…` against the OKF bundle root.
+        if !rendered, event.modifierFlags.contains(.command), let link = link(at: characterIndexForInsertion(at: point)) {
+            return follow(link)
         }
         for item in tasks() {
             guard let rect = checkboxRect(for: item), rect.contains(point), let box = item.checkbox else { continue }
@@ -3442,6 +3477,90 @@ class MarkdownTextView: NSTextView {
             return (target, (string as NSString).substring(with: span.content))
         }
         return nil
+    }
+
+    /// The link drawn under `point`. Unlike `link(at:)` with the nearest insertion point, this answers only on the
+    /// link's own text, so a click in the blank space after a line that ends in a link still just places the caret.
+    func linkSpan(under point: NSPoint) -> MarkdownModel.Span? {
+        let index = characterIndexForInsertion(at: point)
+        for span in model.spans where NSLocationInRange(index, span.range) || (index > 0 && NSLocationInRange(index - 1, span.range)) {
+            guard case .link = span.kind else { continue }
+            if textSegments(span.content).contains(where: { $0.insetBy(dx: -1, dy: 0).contains(point) }) { return span }
+        }
+        return nil
+    }
+
+    /// The frames of every line segment of `range`, in this view's coordinates: a link can wrap onto a second line.
+    private func textSegments(_ range: NSRange) -> [NSRect] {
+        let length = (string as NSString).length
+        guard range.length > 0, NSMaxRange(range) <= length, let manager = textLayoutManager,
+              let content = manager.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: range.location),
+              let end = content.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return [] }
+        let origin = textContainerOrigin
+        var frames: [NSRect] = []
+        manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            frames.append(frame.offsetBy(dx: origin.x, dy: origin.y))
+            return true
+        }
+        return frames
+    }
+
+    /// Whether the caret or selection is in this link, after a ⌘-click or double-click: then clicks edit it.
+    private func isEditing(_ span: MarkdownModel.Span) -> Bool {
+        guard window?.firstResponder === self else { return false }
+        let selection = selectedRange()
+        if selection.length > 0 { return NSIntersectionRange(selection, span.range).length > 0 }
+        return selection.location > span.content.location && selection.location < NSMaxRange(span.content)
+    }
+
+    /// Follows a link, resolving `/…` against the OKF bundle root; a link to a heading in this document moves there.
+    private func follow(_ link: (target: String, text: String)) {
+        if link.target.hasPrefix("#") {
+            if !revealAnchor(LinkTarget.fragment(link.target) ?? "") { NSSound.beep() }
+            return
+        }
+        Knowledge.follow(link.target, title: link.text, from: documentURL, bundleRoot: bundleRoot, baseDirectory: baseDirectory)
+    }
+
+    /// A press on a link in the Rendered lens, and whether it turned into a drag (which opens nothing).
+    private var linkPress: (target: String, text: String, start: NSPoint, moved: Bool)?
+    /// The link opening that waits out the double-click time.
+    private var linkOpenWork: DispatchWorkItem?
+
+    /// A second click edits the link instead of opening it.
+    func cancelPendingLink() {
+        linkOpenWork?.cancel()
+        linkOpenWork = nil
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let press = linkPress else { return super.mouseDragged(with: event) }
+        let point = convert(event.locationInWindow, from: nil)
+        if hypot(point.x - press.start.x, point.y - press.start.y) > 4 { linkPress?.moved = true }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let press = linkPress else { return super.mouseUp(with: event) }
+        linkPress = nil
+        guard !press.moved else { return }
+        cancelPendingLink()
+        let link = (target: press.target, text: press.text)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.linkOpenWork = nil
+            self.follow(link)
+        }
+        linkOpenWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
+    }
+
+    /// The same click without ⌘, so a ⌘-click that edits a link places the caret as a plain click would.
+    private static func withoutCommand(_ event: NSEvent) -> NSEvent {
+        NSEvent.mouseEvent(with: event.type, location: event.locationInWindow, modifierFlags: event.modifierFlags.subtracting(.command),
+                           timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+                           eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure) ?? event
     }
 
     /// Flips a task's `[ ]`/`[x]` as one undoable edit. The caret and the page stay put: `insertText` would move the
@@ -4014,8 +4133,15 @@ final class TableCellReading: MarkdownTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) { super.mouseDown(with: event) }
-        else { presentation?.beginEditing() }
+        let point = convert(event.locationInWindow, from: nil)
+        // A link opens on a click, as in the page (see MarkdownTextView.mouseDown); ⌘-click or a double-click edits the cell.
+        if !event.modifierFlags.contains(.command), event.clickCount == 1, linkSpan(under: point) != nil {
+            return super.mouseDown(with: event)
+        }
+        cancelPendingLink()
+        // ⌘-click on a footnote still jumps to it, as before.
+        if event.modifierFlags.contains(.command), followFootnote(at: characterIndexForInsertion(at: point)) { return }
+        presentation?.beginEditing()
     }
     override func menu(for event: NSEvent) -> NSMenu? { presentation?.menu(for: event) }
 }

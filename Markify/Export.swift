@@ -64,23 +64,25 @@ import WebKit
             if diagrams[key] == nil, let svg = await MermaidRenderer.shared.svg(for: code) { diagrams[key] = svg }
         }
         let remote = UserDefaults.standard.object(forKey: "loadRemoteImages") as? Bool ?? true
+        // HTML and PDF use the prose font chosen in Settings, like the editor and Quick Look.
+        let proseFont = UserDefaults.standard.string(forKey: "proseFont")
         // Math outlines, code colors and embedded images take a while on long documents; the main thread stays free.
         let renderedDiagrams = diagrams
         let work = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { return "" }
-            return render(context, diagrams: renderedDiagrams, remoteImages: remote)
+            return render(context, diagrams: renderedDiagrams, remoteImages: remote, proseFont: proseFont)
         }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }
 
     /// The page from already-rendered diagrams, on any thread.
-    nonisolated static func render(_ context: Context, diagrams: [String: String], remoteImages: Bool) -> String {
+    nonisolated static func render(_ context: Context, diagrams: [String: String], remoteImages: Bool, proseFont: String? = nil) -> String {
         MarkdownPage.html(shared(context),
             math: { latex, display in MathSVG.render(latex, display: display) },
             diagram: { language, code in
                 language.lowercased() == "mermaid" ? diagrams[code.trimmingCharacters(in: .whitespacesAndNewlines)] : nil
             },
-            highlight: { code, _ in highlighted(code) }, remoteImages: remoteImages)
+            highlight: { code, _ in highlighted(code) }, remoteImages: remoteImages, proseFont: proseFont)
     }
 
     static func writeHTML(_ context: Context) async throws {

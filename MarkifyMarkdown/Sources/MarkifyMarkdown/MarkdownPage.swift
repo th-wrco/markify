@@ -25,7 +25,7 @@ public enum MarkdownPage {
     public static func html(_ context: Context, math: @escaping (String, Bool) -> String? = { _, _ in nil },
                             diagram: @escaping (String, String) -> String? = { _, _ in nil },
                             highlight: @escaping (String, String?) -> String? = { _, _ in nil },
-                            remoteImages: Bool = true) -> String {
+                            remoteImages: Bool = true, proseFont: String? = nil) -> String {
         var images: [String: String] = [:]
         var remainingImageBytes = 50_000_000
         let options = MarkdownHTML.Options(math: math, diagram: diagram,
@@ -51,7 +51,9 @@ public enum MarkdownPage {
         var head = "<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Markify\">\n<meta name=\"color-scheme\" content=\"light dark\">\n"
         // Every page, HTML export included, blocks scripts and event handlers; remote images follow Settings.
         head += "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\(remoteImages ? " https: http:" : ""); font-src data:\">\n"
-        head += "<title>\(MarkdownHTML.escape(title))</title>\n<style>\n\(stylesheet)</style>\n"
+        // The prose font chosen in the app's Settings, when the app passes one; the command line keeps the default.
+        let font = proseFont.map { "body{font-family:\(fontFamily($0));font-synthesis:none}\n" } ?? ""
+        head += "<title>\(MarkdownHTML.escape(title))</title>\n<style>\n\(stylesheet)\(font)</style>\n"
         return "<!doctype html>\n<html lang=\"\(language)\">\n<head>\n\(head)</head>\n<body>\n<main>\n<article>\n\(body)</article>\n</main>\n</body>\n</html>\n"
     }
 
@@ -138,6 +140,19 @@ public enum MarkdownPage {
             }
         }
         return (title?.isEmpty == true ? nil : title, tags.filter { !$0.isEmpty }, date?.isEmpty == true ? nil : date)
+    }
+
+    /// The CSS font-family list for a prose font from Markify's Settings, as the editor resolves it: New York and
+    /// SF Pro are system designs, any other name is an installed family, and a missing family falls back to SF Pro.
+    public static func fontFamily(_ name: String) -> String {
+        switch name {
+        case "New York": return #"ui-serif,"New York",Charter,Georgia,serif"#
+        case "SF Pro": return "system-ui,-apple-system,sans-serif"
+        default:
+            // A quoted CSS name: no characters that could end the string or the style element.
+            let safe = name.filter { !"\"\\<>\n\r".contains($0) }
+            return "\"\(safe)\",system-ui,-apple-system,sans-serif"
+        }
     }
 
     private static func clean(_ value: String) -> String {

@@ -27,16 +27,6 @@ jobs:
             suffix: as
             derived_data_path: build-as
             archive: markify-as-update
-          - archs: x86_64
-            suffix: intel
-            derived_data_path: build-intel
-            archive: markify-intel-update
-          # Sparkle update archive, universal: the feed for builds before the split, and the archive a Mac
-          # without its own feed falls back to
-          - archs: arm64 x86_64
-            suffix: update
-            derived_data_path: build-update
-            archive: markify-update
 
     steps:
       - name: Checkout code

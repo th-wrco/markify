@@ -131,7 +131,10 @@ jobs:
             echo "::error::Contents/MacOS should hold only Markify: $(ls "$APP/Contents/MacOS")"
             exit 1
           fi
-          "$APP/Contents/Helpers/markify" --help | grep -q 'markify view'
+          # Only a build this machine can run is test-run: an Apple Silicon build made on Intel can't be.
+          if lipo -archs "$APP/Contents/Helpers/markify" | grep -qw "$(uname -m)"; then
+            "$APP/Contents/Helpers/markify" --help | grep -q 'markify view'
+          fi
           for BINARY in "$EXECUTABLE" "$APP/Contents/PlugIns/MarkifyQuickLook.appex/Contents/MacOS/MarkifyQuickLook"; do
             if size -m "$BINARY" | grep -q '__LLVM_COV\|__llvm_prf_cnts'; then
               echo "::error::$BINARY is built with code coverage instrumentation."

@@ -3265,7 +3265,7 @@ class MarkdownTextView: NSTextView {
     private func updateLinkCursor(at point: NSPoint, command: Bool) {
         let overLink: Bool
         if rendered {
-            overLink = !command && linkSpan(under: point).map { !isEditing($0) } == true
+            overLink = !command && linkSpan(under: point).map { !isEditingLink($0) } == true
         } else {
             overLink = command && link(at: characterIndexForInsertion(at: point)) != nil
         }
@@ -3447,7 +3447,7 @@ class MarkdownTextView: NSTextView {
         }
         // In the Rendered lens links work as on a web page or a Figma canvas: a click opens one, and ⌘-click or a
         // double-click edits it instead. A link already being edited takes clicks like any other text.
-        if rendered, !event.modifierFlags.contains(.shift), let span = linkSpan(under: point), !isEditing(span),
+        if rendered, !event.modifierFlags.contains(.shift), let span = linkSpan(under: point), !isEditingLink(span),
            case .link(let target) = span.kind {
             if event.modifierFlags.contains(.command) { return super.mouseDown(with: MarkdownTextView.withoutCommand(event)) }
             if event.clickCount == 1 {
@@ -3508,7 +3508,7 @@ class MarkdownTextView: NSTextView {
     }
 
     /// Whether the caret or selection is in this link, after a ⌘-click or double-click: then clicks edit it.
-    private func isEditing(_ span: MarkdownModel.Span) -> Bool {
+    private func isEditingLink(_ span: MarkdownModel.Span) -> Bool {
         guard window?.firstResponder === self else { return false }
         let selection = selectedRange()
         if selection.length > 0 { return NSIntersectionRange(selection, span.range).length > 0 }
